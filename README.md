@@ -25,8 +25,6 @@ This repository accompanies [QMon: Monitoring the Execution of Quantum Circuits 
 - `results/larger_circuits/` contains exactly the 144 retained
   larger-circuit records used for the 15 to 50 qubit scalability analysis.
 
-Only the circuits, analysis code, tests, and result files needed to reproduce
-the reported analyses are included.
 
 ## Repository Layout
 
