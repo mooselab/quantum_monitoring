@@ -1,10 +1,12 @@
 {
-  "schema": "qmon-larger-circuit-structural-summary-v1",
+  "schema": "qmon-larger-circuit-structural-summary-v2",
   "source": {
     "records": "larger_circuits_144.jsonl",
     "records_sha256": "11b099dbad0df637fcf7b97c1b7096bc85177ea5fde7f8702cb69e34cf47084f",
     "plot_data": "larger_circuits_144_plot.csv",
-    "plot_data_sha256": "f342c7984ac7c75e1b73dd23826b802e8a224ef6678f3fc2780f4f6a406fed1c"
+    "plot_data_sha256": "f342c7984ac7c75e1b73dd23826b802e8a224ef6678f3fc2780f4f6a406fed1c",
+    "structural_costs": "structural_costs.json.gz",
+    "structural_costs_sha256": "8690107b252e5d0e5111b73365996e5282e1f56a7bbea222b39d0f77069e42fa"
   },
   "population": {
     "circuits": 144,
@@ -37,15 +39,16 @@
     }
   },
   "structural_planning": {
-    "packing_procedure": "deterministic first-fit decreasing followed, for at most 120 groups, by one feasibility ILP for one fewer batch",
+    "packing_procedure": "deterministic first-fit decreasing followed, for a plan with more than one batch and at most 120 groups, by one feasibility ILP for one fewer batch with a 120-second limit",
     "percentile_definition": "nearest-rank; for 144 circuits, P75 is the 108th sorted value",
     "operation_multiplier": {
-      "formula": "(B*m + G_replay + 2*M) / m",
+      "formula": "(B*m + 2*G + 5*E + N_reset) / m",
       "m": "number of original one- or two-qubit unitary instructions; measurements, resets, barriers, delays, snapshots, and save directives are excluded",
       "B": "planned batch count",
-      "G_replay": "total replayed source-gate executions over all batches",
-      "M": "number of deployed monitor events",
-      "monitor_event_cost": "one measurement plus one reset"
+      "G": "sum over the deployed monitor groups of each group's union-cone gate count; each group is replayed twice",
+      "E": "number of deployed gate-qubit locations",
+      "N_reset": "sum of the deployed groups' ancilla demands; replay-ancilla resets before the second replay",
+      "location_cost": "one basis rotation, two measurements and two resets"
     },
     "reported_rounded_values": [
       {
@@ -57,12 +60,14 @@
         "batch_count": {
           "mean": 797.08,
           "median": 6,
-          "percentile_75": 85
+          "percentile_75": 85,
+          "maximum": 43364
         },
         "operation_multiplier": {
-          "mean": 1193.81,
-          "median": 8.33,
-          "percentile_75": 161.16
+          "mean": 1595.3,
+          "median": 12.7,
+          "percentile_75": 242.6,
+          "maximum": 71815.44
         }
       },
       {
@@ -74,12 +79,14 @@
         "batch_count": {
           "mean": 761.98,
           "median": 6,
-          "percentile_75": 85
+          "percentile_75": 85,
+          "maximum": 43319
         },
         "operation_multiplier": {
-          "mean": 1189.91,
-          "median": 11.5,
-          "percentile_75": 185.09
+          "mean": 1623.0,
+          "median": 14.7,
+          "percentile_75": 234.7,
+          "maximum": 71770.44
         }
       },
       {
@@ -91,12 +98,14 @@
         "batch_count": {
           "mean": 1529.53,
           "median": 6,
-          "percentile_75": 121
+          "percentile_75": 121,
+          "maximum": 83006
         },
         "operation_multiplier": {
-          "mean": 2305.31,
-          "median": 16.26,
-          "percentile_75": 209.16
+          "mean": 3088.2,
+          "median": 24.8,
+          "percentile_75": 354.0,
+          "maximum": 139184.53
         }
       },
       {
@@ -108,12 +117,14 @@
         "batch_count": {
           "mean": 1299.02,
           "median": 5.5,
-          "percentile_75": 97
+          "percentile_75": 97,
+          "maximum": 82961
         },
         "operation_multiplier": {
-          "mean": 2077.16,
-          "median": 15.58,
-          "percentile_75": 214.33
+          "mean": 2862.7,
+          "median": 28.2,
+          "percentile_75": 343.0,
+          "maximum": 139139.53
         }
       },
       {
@@ -125,12 +136,14 @@
         "batch_count": {
           "mean": 2163.0,
           "median": 5,
-          "percentile_75": 156
+          "percentile_75": 156,
+          "maximum": 134893
         },
         "operation_multiplier": {
-          "mean": 3289.12,
-          "median": 15.58,
-          "percentile_75": 286.92
+          "mean": 4424.4,
+          "median": 28.9,
+          "percentile_75": 436.4,
+          "maximum": 229306.3
         }
       }
     ]

@@ -4,6 +4,9 @@ Any inconsistency stops the run with an error.  The unit of account is an
 acted ``(gate, qubit)`` point.  Every point in every corpus circuit receives
 exactly one result, including points that
 cannot be executed under the declared statevector cap or wall-clock budget.
+The forced monitor at a point has the first read and the second read, each
+followed by reset and replay; the fidelity is evaluated after the second
+replay.
 Successful records are tied to the exact single-monitor law
 ``1 - F = 3 det(rho_q)`` and are independently recomputed by validation.
 """
@@ -41,6 +44,8 @@ from entanglement_disturbance import (
     exact_state_fidelity_to,
     file_sha256,
     force_monitor,
+    largest_register_qubits,
+    register_state_fidelity_to,
     resolve_circuit_corpus,
     stable_hash,
 )
@@ -183,8 +188,10 @@ def protocol_config(
         "sampling": "none",
         "local_quantity": "det(rho_q) by direct 2xN pure-state SVD",
         "disturbance": (
-            "exact state fidelity after forced single-monitor replay; "
-            "all measurement/reset branches enumerated"
+            "exact state fidelity after the second replay of one forced "
+            "monitor (first read, reset, replay, basis rotation, second "
+            "read, reset, replay); program register and replay register "
+            "evolved separately"
         ),
         "law": "1-F = 3 det(rho_q)",
         "law_tolerance": LAW_TOLERANCE,
@@ -195,8 +202,9 @@ def protocol_config(
         "sharding": "attempt_index modulo shard_count",
         "terminal_point_statuses": sorted(POINT_TERMINAL_STATUSES),
         "resource_policy": (
-            "resource-limit every affected point when original or instrumented "
-            "statevector qubits exceed max_statevector_qubits"
+            "resource-limit every affected point when the original circuit or "
+            "the largest register of the instrumented circuit exceeds "
+            "max_statevector_qubits"
         ),
     }
 
@@ -489,12 +497,15 @@ def _evaluate_worker(
                     [point["gate"], point["gate_name"], point["qubit"],
                      local["p0"], local["p1"]],
                 )
-                if monitored.num_qubits > max_statevector_qubits:
+                register_qubits = largest_register_qubits(
+                    monitored, qc.num_qubits
+                )
+                if register_qubits > max_statevector_qubits:
                     row = _terminal_point(
                         entry, point, "resource_limit",
                         category="instrumented_statevector_qubits_exceed_cap",
                         message=(
-                            f"instrumented circuit has {monitored.num_qubits} qubits; "
+                            f"largest register has {register_qubits} qubits; "
                             f"cap is {max_statevector_qubits}"
                         ),
                     )
@@ -504,7 +515,7 @@ def _evaluate_worker(
                     row["instrumented_qubits"] = monitored.num_qubits
                     _add_checksum(row, "record_sha256")
                 else:
-                    fidelity = exact_state_fidelity_to(
+                    fidelity = register_state_fidelity_to(
                         monitored, qc.num_qubits, reference
                     )
                     row = _evaluated_point(
@@ -904,8 +915,9 @@ def _recompute_circuit_science(
             [point["gate"], point["gate_name"], point["qubit"],
              local["p0"], local["p1"]],
         )
+        register_qubits = largest_register_qubits(monitored, qc.num_qubits)
         if status == "resource_limit":
-            if monitored.num_qubits <= maximum:
+            if register_qubits <= maximum:
                 raise ProtocolError(f"spurious instrumented resource status at {identity}")
             if (row.get("error") or {}).get("category") != (
                 "instrumented_statevector_qubits_exceed_cap"
@@ -917,10 +929,10 @@ def _recompute_circuit_science(
             if row.get("instrumented_qubits") != monitored.num_qubits:
                 raise ProtocolError(f"instrumented qubit count mismatch at {identity}")
             continue
-        if monitored.num_qubits > maximum:
+        if register_qubits > maximum:
             raise ProtocolError(f"computed point exceeds cap without resource status at {identity}")
 
-        fidelity = exact_state_fidelity_to(monitored, qc.num_qubits, reference)
+        fidelity = register_state_fidelity_to(monitored, qc.num_qubits, reference)
         infidelity = 1.0 - fidelity
         expected = 3.0 * local["det_rho"]
         law_error = abs(infidelity - expected)

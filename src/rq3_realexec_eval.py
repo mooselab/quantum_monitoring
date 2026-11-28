@@ -2,31 +2,39 @@
 RQ3 operational evaluation under each method's declared execution semantics
 and decision procedure, at a common per-run shot budget.
 
-This replaces the exact-limit "decision quantity" scoring of rq3_eval.py.
-Affected baseline checkpoints execute their published mechanisms; checkpoints
-provably outside the fault's backward cone use an explicit analytical null
-shortcut.  The artifact records both counts and never describes shortcut
-checkpoints as physically executed.
+Role in RQ3:
+  - Oracle derives, from the original circuit, the numerical candidates,
+    their expected states and backward causal cones, and the QMon deployment
+    plan under Qmax=24 (monitor groups, batches, eligible final readouts);
+    the plan is stored in every record.
+  - --chunk evaluates every method except MQT on the mutants, --remethod
+    one method (MQT), and --falsealarm the methods on the correct circuits.
+    The statistical, projection and dynamic-ancilla assertions and MQT run
+    each checkpoint on its own prefix of the circuit.
+  - --merge joins record files; --aggregate checks and summarizes the stored
+    records (results/rq3/rq3_mutant.pkl, results/rq3/rq3_falsealarm.pkl).
+  - The `qmon` and `qmon_pernode` methods take the first read of each
+    deployed checkpoint.  QMon with both reads is evaluated by
+    rq3_two_read_run.py on the stored plans.
 
-  QMon          The instrumented monitoring circuit (generate_monitoring_
-                circuit, batched no-lock plan under Qmax=24) is executed on
-                the MUTANT: per batch, a numerically converged branch-mixture
-                simulation of
-                the generated monitoring circuit (branching when the computed
-                determinant residual exceeds the declared branch-convergence
-                tolerance, and otherwise merging the reset branches) yields
-                each monitor's mid-measurement p1; aligned per-shot reads are
-                then drawn at S shots and tested: a deterministic expected
-                value flags on ANY flipped read; otherwise an exact
-                two-sided binomial test at alpha/K (Bonferroni over the K
-                checkpoints) flags the node. Batches whose nodes all remain
-                separable under the mutation provably read the raw marginal
-                (Theorem 1), so only entanglement-broken batches need the
-                monitoring-circuit simulation.
-  QMon(node)    A finite-shot counterfactual: at each deployed checkpoint it
-                samples the exact mutant Z marginal independently. It does
-                not generate or execute K_qmon separately instrumented
-                circuits.
+On a mutant, a checkpoint of an assertion method or of MQT is executed when
+its backward causal cone contains the changed gate.  Otherwise it is not
+executed: the statistical assertion draws its counts from the expected
+distribution, and projection assertions, dynamic-ancilla assertions and MQT
+pass.  Every record stores the number of checkpoints of each kind.
+
+  qmon          Every batch circuit of the plan (generate_monitoring_
+                circuit on the mutant, with the replay gates of the original
+                circuit) is sampled as S aligned shot trajectories
+                (sample_joint_trajectory); batch 0 also gives the eligible
+                final readouts.  A deterministic expected value flags on any
+                contrary outcome; otherwise the exact two-sided binomial
+                test at alpha/K_qmon flags the checkpoint.  K_qmon counts
+                the deployed mid-circuit checkpoints and the eligible final
+                readouts.
+  qmon_pernode  For each deployed checkpoint, S outcomes are drawn from the
+                Z marginal of the mutant's state at that checkpoint and the
+                same decision is applied.  No circuit is run.
   statistical   Huang & Martonosi (ISCA'19): the mutant prefix up to the
                 checkpoint is REALLY RUN on Aer at S shots with a Z-basis
                 measurement of the monitored qubit; their chi-square
@@ -59,13 +67,16 @@ checkpoints as physically executed.
                 ORIGINAL circuit; on the mutant, both a failed assertion and
                 the tool's "entangled sub-state" refusal count as detections.
 
-Shared frame (identical to rq3_eval.py so both tables are comparable):
-same RQ3 circuit set, same seeds/mutants (the mutation stream is replicated
-verbatim), same checkpoint set (all no-lock monitorable nodes), oracle =
-original circuit, detection scanned in ascending gate order with early exit
-(the earliest flagged node also defines the localization cone), same
-equivalent-mutant filter and in-scope notion. A separate false-alarm
-experiment runs every method on the CORRECT circuits.
+Common to the methods: the mutations and output-equivalence labels of
+inputs/rq3_single_error_manifest.json; expected states and backward causal
+cones from the original circuit; a scan of the mutant's checkpoints in
+ascending gate order that stops at the first flag, whose cone is the suspect
+region.  The assertion methods scan every numerical candidate, `qmon` the
+deployed checkpoints and the eligible final readouts.  On a correct circuit,
+`qmon` and the three assertion methods scan every checkpoint; with more than
+FALSE_ALARM_REAL_RUN_K_CAP candidates the assertion checkpoints are not
+executed and follow the rule for a checkpoint outside the cone.  MQT has no
+separate run on correct circuits.
 """
 import warnings
 import io
@@ -103,8 +114,8 @@ from rq3_manifest import (apply_manifest_slot, circuit_qasm_sha256,
 
 METHODS = ["qmon", "qmon_pernode", "statistical", "proq", "liu", "mqt"]
 METHOD_DISPLAY_NAMES = {
-    "qmon": "Batched QMon",
-    "qmon_pernode": "Analytical per-checkpoint QMon",
+    "qmon": "QMon, first read",
+    "qmon_pernode": "QMon, first read, per checkpoint",
     "statistical": "Statistical assertion",
     "proq": "Projection assertion",
     "liu": "Dynamic ancilla",

@@ -28,12 +28,12 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from qiskit import QuantumCircuit
+from qiskit import ClassicalRegister, QuantumCircuit
 from qiskit.quantum_info import Statevector
 
 sys.setrecursionlimit(1_000_000)
 
-from circuits_selection import dfs_quantum_circuit, transformation
+from circuits_selection import dfs_quantum_circuit
 from fast_analysis import SKIP_OPS
 from utilities import generate_monitoring_circuit
 
@@ -58,6 +58,7 @@ TIGHTNESS_BINS = (0.0, 0.02, 0.05, 0.10, 0.18, 0.26)
 TIGHTNESS_POINTS_PER_BIN = 3
 TIGHTNESS_RANK_DECIMALS = 12
 SOURCE_REPLAY_FLOAT_TOL = 1e-14
+SECOND_READ_SUM_TOL = 1e-10
 
 # Purposefully chosen before execution: 4--6 qubits, ten benchmark families,
 # and collectively broad local-entanglement support.  This is a controlled
@@ -384,12 +385,313 @@ def exact_state_fidelity_to(
     return fidelity
 
 
+def _apply_gate(state: np.ndarray, matrix: np.ndarray, axes) -> np.ndarray:
+    """Apply a gate matrix to a state tensor; ``axes[j]`` is the axis of
+    gate qubit ``j``."""
+
+    count = len(axes)
+    order = list(reversed(axes))
+    gate = np.asarray(matrix, dtype=complex).reshape((2,) * (2 * count))
+    state = np.tensordot(
+        gate, state, axes=(list(range(count, 2 * count)), order)
+    )
+    return np.moveaxis(state, list(range(count)), order)
+
+
+def _forced_monitor_stages(circuit: QuantumCircuit, n_original: int):
+    """Split a forced-monitor circuit into its stages.
+
+    The stages are: prefix on the program qubits; first read of the target
+    and reset; replay on the target and the replay ancillas; basis rotation
+    on the target; second read; reset of the target and of every replay
+    ancilla; the same replay; tail on the program qubits, with final
+    measurements.  Every instruction is checked against its stage.
+
+    Returns the target qubit and the gates of the prefix, the first replay,
+    the basis rotation, the second replay and the tail as
+    ``(matrix, qubits)`` pairs.
+    """
+
+    total = circuit.num_qubits
+    if not 1 <= n_original <= total:
+        raise ProtocolError("program register size outside the circuit")
+    ancillas = set(range(n_original, total))
+    steps = []
+    for position, instruction in enumerate(circuit.data):
+        operation = instruction.operation
+        if operation.name in {"barrier", "delay", "snapshot"}:
+            continue
+        steps.append((
+            position,
+            operation,
+            tuple(circuit.find_bit(bit).index for bit in instruction.qubits),
+        ))
+
+    def reject(cursor, reason):
+        where = (
+            "end of circuit" if cursor >= len(steps)
+            else f"instruction {steps[cursor][0]}"
+        )
+        raise ProtocolError(f"forced-monitor structure: {where}: {reason}")
+
+    def name_at(cursor):
+        return steps[cursor][1].name if cursor < len(steps) else None
+
+    def gate_at(cursor, allowed, reason):
+        _, operation, qubits = steps[cursor]
+        if not set(qubits) <= allowed:
+            reject(cursor, reason)
+        try:
+            matrix = operation.to_matrix()
+        except Exception:
+            reject(cursor, f"{operation.name} has no unitary matrix")
+        return matrix, qubits
+
+    program = set(range(n_original))
+    cursor = 0
+    prefix = []
+    while name_at(cursor) not in {None, "measure", "reset"}:
+        prefix.append(gate_at(
+            cursor, program, "prefix gate acts on a replay ancilla"
+        ))
+        cursor += 1
+
+    if name_at(cursor) != "measure" or steps[cursor][2][0] not in program:
+        reject(cursor, "first read of a program qubit expected")
+    target = steps[cursor][2][0]
+    cursor += 1
+    if name_at(cursor) != "reset" or steps[cursor][2] != (target,):
+        reject(cursor, "reset of the target after the first read expected")
+    cursor += 1
+
+    register = {target} | ancillas
+    block = []
+    while name_at(cursor) not in {None, "measure", "reset"}:
+        block.append(gate_at(
+            cursor, register,
+            "replay gate acts outside the target and the replay ancillas",
+        ))
+        cursor += 1
+    if not block or block[-1][1] != (target,):
+        reject(cursor, "basis rotation on the target expected before here")
+    replay, rotation = block[:-1], block[-1]
+
+    if name_at(cursor) != "measure" or steps[cursor][2] != (target,):
+        reject(cursor, "second read of the target expected")
+    cursor += 1
+    reset_qubits = []
+    for _ in register:
+        if name_at(cursor) != "reset":
+            reject(cursor, "reset of the target and every replay ancilla expected")
+        reset_qubits.append(steps[cursor][2][0])
+        cursor += 1
+    if set(reset_qubits) != register:
+        reject(cursor - 1, "reset of the target and every replay ancilla expected")
+
+    second_replay = []
+    for matrix, qubits in replay:
+        if name_at(cursor) in {None, "measure", "reset"}:
+            reject(cursor, "second replay shorter than the first replay")
+        second = gate_at(
+            cursor, register,
+            "replay gate acts outside the target and the replay ancillas",
+        )
+        if second[1] != qubits or not np.array_equal(second[0], matrix):
+            reject(cursor, "second replay differs from the first replay")
+        second_replay.append(second)
+        cursor += 1
+
+    tail = []
+    measured = set()
+    while cursor < len(steps):
+        name = name_at(cursor)
+        qubits = steps[cursor][2]
+        if name == "reset":
+            reject(cursor, "reset after the second replay")
+        if name == "measure":
+            if qubits[0] not in program:
+                reject(cursor, "measurement of a replay ancilla")
+            measured.add(qubits[0])
+        else:
+            if measured.intersection(qubits):
+                reject(cursor, "gate after a final measurement")
+            tail.append(gate_at(
+                cursor, program, "tail gate acts on a replay ancilla"
+            ))
+        cursor += 1
+    return target, prefix, replay, rotation, second_replay, tail
+
+
+def largest_register_qubits(circuit: QuantumCircuit, n_original: int) -> int:
+    """Qubit count of the larger of the program register and the replay
+    register (target and replay ancillas) of a forced-monitor circuit."""
+
+    return max(n_original, circuit.num_qubits - n_original + 1)
+
+
+def register_state_fidelity_to(
+    circuit: QuantumCircuit, n_original: int, reference_state
+) -> float:
+    """Exact fidelity of a forced-monitor circuit, against a pure reference.
+
+    The program register and the replay register are evolved separately:
+    the prefix and the first read on the program register; both replays,
+    the basis rotation and the second read on the replay register; the tail
+    on the program register for each first-read outcome and each basis state
+    of the target.  The replay ancillas are traced out.
+    """
+
+    n = n_original
+    reference_state = np.asarray(reference_state, dtype=complex)
+    if reference_state.shape != (2 ** n,):
+        raise ProtocolError("reference state does not match the program register")
+    target, prefix, replay, rotation, second_replay, tail = (
+        _forced_monitor_stages(circuit, n)
+    )
+
+    state = np.zeros((2,) * n, dtype=complex)
+    state[(0,) * n] = 1.0
+    for matrix, qubits in prefix:
+        state = _apply_gate(state, matrix, [n - 1 - q for q in qubits])
+    target_axis = n - 1 - target
+    branches = []
+    for outcome in (0, 1):
+        rest = np.take(state, outcome, axis=target_axis)
+        probability = float(np.vdot(rest, rest).real)
+        if not math.isfinite(probability):
+            raise ProtocolError("non-finite measurement probability")
+        if probability == 0.0:
+            continue
+        branches.append((probability, rest / math.sqrt(probability)))
+
+    width = circuit.num_qubits - n + 1
+
+    def replay_axes(qubits):
+        return [
+            width - 1 - (0 if qubit == target else qubit - n + 1)
+            for qubit in qubits
+        ]
+
+    def replayed(gates):
+        register = np.zeros((2,) * width, dtype=complex)
+        register[(0,) * width] = 1.0
+        for matrix, qubits in gates:
+            register = _apply_gate(register, matrix, replay_axes(qubits))
+        return register
+
+    rotated = replayed(replay + [rotation])
+    second_read = [
+        float(np.vdot(part, part).real)
+        for part in (
+            np.take(rotated, outcome, axis=width - 1) for outcome in (0, 1)
+        )
+    ]
+    if not abs(sum(second_read) - 1.0) <= SECOND_READ_SUM_TOL:
+        raise ProtocolError(
+            f"second-read probabilities sum to {sum(second_read):.17g}"
+        )
+    columns = np.moveaxis(replayed(second_replay), width - 1, 0).reshape(2, -1)
+    tau = columns @ columns.conj().T
+
+    batch = np.zeros((len(branches), 2) + (2,) * n, dtype=complex)
+    for position, (_, rest) in enumerate(branches):
+        for basis in (0, 1):
+            index = [slice(None)] * n
+            index[target_axis] = basis
+            batch[(position, basis) + tuple(index)] = rest
+    for matrix, qubits in tail:
+        batch = _apply_gate(batch, matrix, [n + 1 - q for q in qubits])
+    overlaps = batch.reshape(len(branches), 2, -1) @ np.conj(reference_state)
+
+    fidelity = 0.0
+    for (probability, _), overlap in zip(branches, overlaps):
+        fidelity += probability * float(
+            (overlap @ tau @ np.conj(overlap)).real
+        )
+    return fidelity
+
+
+def _second_read_rotation(qc: QuantumCircuit, gate_index: int, qubit: int):
+    """Return the unitary that maps the principal eigenvector of ``rho_q``
+    after instruction ``gate_index`` to ``|0>``."""
+
+    n = qc.num_qubits
+    state = Statevector.from_int(0, dims=2 ** n)
+    for instruction in qc.data[:gate_index + 1]:
+        operation = instruction.operation
+        if operation.name in SKIP_OPS:
+            continue
+        acted = [qc.find_bit(bit).index for bit in instruction.qubits]
+        state = state.evolve(operation, qargs=acted)
+    amplitudes = state.data.reshape((2,) * n)
+    axis = n - 1 - qubit
+    rows = np.stack((
+        np.take(amplitudes, 0, axis=axis).reshape(-1),
+        np.take(amplitudes, 1, axis=axis).reshape(-1),
+    ), axis=0)
+    eigenvalues, eigenvectors = np.linalg.eigh(rows @ rows.conj().T)
+    psi = eigenvectors[:, int(np.argmax(eigenvalues))]
+    return np.array([
+        [np.conj(psi[0]), np.conj(psi[1])],
+        [-psi[1], psi[0]],
+    ])
+
+
+def _add_second_read(monitored: QuantumCircuit, rotation) -> QuantumCircuit:
+    """Insert the second read after the replay block of the monitor.
+
+    Apply the basis rotation to the target, measure it into a new classical
+    bit and reset it, reset the replay ancillas, and repeat the replay block.
+    """
+
+    (group,) = monitored.metadata["qmon_monitor_groups"]
+    (qubit,) = group["qubits"]
+    replay = group["replay_data_indices"]
+    second = ClassicalRegister(1, "mc2")
+    circuit = monitored.copy_empty_like()
+    circuit.add_register(second)
+    for index, instruction in enumerate(monitored.data):
+        circuit.append(
+            instruction.operation, instruction.qubits, instruction.clbits
+        )
+        if index == replay[-1]:
+            circuit.unitary(rotation, [qubit])
+            circuit.measure(qubit, second[0])
+            circuit.reset(qubit)
+            for ancilla in group["ancilla_qubits"]:
+                circuit.reset(ancilla)
+            for replay_index in replay:
+                replayed = monitored.data[replay_index]
+                circuit.append(
+                    replayed.operation, replayed.qubits, replayed.clbits
+                )
+    return circuit
+
+
+def _cone_gates(cone):
+    """Return the gates of a backward causal cone, one entry per gate index."""
+
+    gates = {}
+    pending = [cone]
+    while pending:
+        for gate in pending.pop():
+            gates.setdefault(gate[0], gate[:4])
+            pending.extend(gate[4:])
+    return [gates[index] for index in sorted(gates)]
+
+
 def force_monitor(qc: QuantumCircuit, key: str, point):
-    """Insert one forced monitor using the replay implementation."""
+    """Insert one forced monitor with both reads.
+
+    The first read, reset and replay are followed by the basis rotation, the
+    second read, the reset of the target and the replay ancillas, and a
+    second replay.
+    """
 
     gate_index, gate_name, qubit, p0, p1 = point
-    cone = dfs_quantum_circuit(qc, qubit, gate_index, set(), [])
-    replay = transformation(qc, qubit, cone, [])
+    replay = _cone_gates(
+        dfs_quantum_circuit(qc, qubit, gate_index, set(), [])
+    )
     if not replay:
         raise ProtocolError(
             f"empty replay for forced point {(gate_index, qubit)} in {key}"
@@ -404,9 +706,12 @@ def force_monitor(qc: QuantumCircuit, key: str, point):
         "obj2": 1,
     }
     with contextlib.redirect_stdout(io.StringIO()):
-        return generate_monitoring_circuit(
+        monitored = generate_monitoring_circuit(
             qc, key, operation_list, 10 ** 7, answer
         )
+    return _add_second_read(
+        monitored, _second_read_rotation(qc, gate_index, qubit)
+    )
 
 
 def _select_tightness_points(points):

@@ -81,5 +81,6 @@ compact package.
 Run the tests with:
 
 ```bash
-PYTHONPATH=src python -m unittest -v tests/test_rq2_regression.py
+QMON_MILP_SOLVER=cbc PYTHONPATH=src \
+  python -m unittest discover -s tests -p "test_rq2_regression.py"
 ```

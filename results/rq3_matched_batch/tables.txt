@@ -1,0 +1,25 @@
+Assertions at identical deployed checkpoints and batches
+2,860 mutants, 2,217 candidate-covered, 238 correct circuits, 8,192 shots per batch.
+Rates and localization precision: mean +/- sample standard deviation over the five mutation seeds.
+
+Configuration                   Detection                       Candidate-covered detection     Localization precision        False alarms
+Batched statistical             70.9 +/- 4.8% (2,027/2,860)     90.7 +/- 1.6% (2,012/2,217)     0.429 +/- 0.123 (n=2,027)     52.9% (126/238)
+Batched projection              70.7 +/- 4.2% (2,019/2,860)     91.1 +/- 1.2% (2,019/2,217)     0.503 +/- 0.131 (n=2,019)     0.0% (0/238)
+Batched dynamic ancilla         70.8 +/- 4.4% (2,024/2,860)     91.3 +/- 0.8% (2,024/2,217)     0.502 +/- 0.131 (n=2,024)     0.0% (0/238)
+
+Configuration                   Missed mutants                  Missed candidate-covered mutants
+Batched statistical             833 of 2,860                    205 of 2,217
+Batched projection              841 of 2,860                    198 of 2,217
+Batched dynamic ancilla         836 of 2,860                    193 of 2,217
+
+Planned runs and extra qubits on 238 circuits, 8,192 shots per run
+Method                  Runs, first comparison      Runs, second comparison     Extra qubits
+                        median / P75 / mean         median / P75 / mean         median / P75 / maximum
+QMon                    1 / 14 / 30.0               1 / 14 / 30.0               10 / 15 / 21
+Statistical assertion   21 / 89 / 92.1              1 / 14 / 30.0               0 / 0 / 0
+Projection assertion    21 / 89 / 92.1              1 / 14 / 30.0               0 / 0 / 0
+Dynamic ancilla         21 / 89 / 92.1              1 / 14 / 30.0               1 / 1 / 1
+
+QMon plans with a single batch: 125 of 238 (52.5%)
+Ratio of mean planned runs in the first comparison, assertions to QMon: 3.07 (92.1/30.0)
+Test shots per circuit in the second comparison: median 8,192, P75 114,688

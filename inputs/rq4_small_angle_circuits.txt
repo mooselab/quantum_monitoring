@@ -1,0 +1,14 @@
+portfoliovqe_indep_qiskit_4.qasm
+portfoliovqe_indep_qiskit_5.qasm
+portfoliovqe_indep_qiskit_6.qasm
+qaoa_indep_qiskit_4.qasm
+qaoa_indep_qiskit_5.qasm
+qaoa_indep_qiskit_6.qasm
+qnn_indep_qiskit_3.qasm
+qnn_indep_qiskit_4.qasm
+qnn_indep_qiskit_5.qasm
+qnn_indep_qiskit_6.qasm
+realamprandom_indep_qiskit_4.qasm
+realamprandom_indep_qiskit_5.qasm
+realamprandom_indep_qiskit_6.qasm
+wstate_indep_qiskit_4.qasm

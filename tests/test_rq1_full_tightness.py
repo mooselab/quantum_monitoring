@@ -13,9 +13,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 from qiskit import QuantumCircuit, qasm2
+from qiskit.quantum_info import Statevector, partial_trace
 
+import entanglement_disturbance
 import rq1_full_tightness as rq1
+from circuits_selection import transformation
 
 
 class EnvironmentFingerprintTests(unittest.TestCase):
@@ -118,6 +122,31 @@ def _product():
     return circuit
 
 
+def _chain():
+    circuit = QuantumCircuit(3)
+    circuit.ry(0.7, 0)
+    circuit.cx(0, 1)
+    circuit.ry(0.4, 1)
+    circuit.cx(1, 2)
+    circuit.h(2)
+    return circuit
+
+
+def _forced_monitors(qc):
+    """Yield (point, det_rho, forced-monitor circuit, reference state)."""
+    reference_circuit = qc.copy()
+    reference_circuit.remove_final_measurements()
+    reference = Statevector.from_instruction(reference_circuit).data
+    local_values = rq1._local_quantities(qc)
+    for point in rq1.enumerate_acted_points(qc):
+        local = local_values[(point["gate"], point["qubit"])]
+        monitored = rq1.force_monitor(qc, "fixture.qasm", [
+            point["gate"], point["gate_name"], point["qubit"],
+            local["p0"], local["p1"],
+        ])
+        yield point, local["det_rho"], monitored, reference
+
+
 class FixedFrameTests(unittest.TestCase):
     def test_repository_frame_is_exactly_the_fixed_310(self):
         frame = rq1.resolve_circuit_corpus()
@@ -178,6 +207,218 @@ class EnumerationAndLawTests(unittest.TestCase):
                 self.assertAlmostEqual(row["det_rho"], 0.25, places=13)
                 self.assertAlmostEqual(row["state_infidelity"], 0.75, places=13)
                 self.assertLessEqual(row["law_abs_error"], rq1.LAW_TOLERANCE)
+
+    def test_forced_monitor_has_both_reads_and_two_replays(self):
+        monitored = rq1.force_monitor(
+            _bell(), "bell.qasm", [1, "cx", 1, 0.5, 0.5]
+        )
+        self.assertEqual(monitored.num_qubits, 3)
+        self.assertEqual(
+            [
+                (
+                    instruction.operation.name,
+                    [monitored.find_bit(bit).index for bit in instruction.qubits],
+                )
+                for instruction in monitored.data[2:12]
+            ],
+            [
+                ("measure", [1]), ("reset", [1]), ("h", [2]), ("cx", [2, 1]),
+                ("unitary", [1]), ("measure", [1]), ("reset", [1]),
+                ("reset", [2]), ("h", [2]), ("cx", [2, 1]),
+            ],
+        )
+
+    def test_replay_holds_every_gate_of_the_cone_once(self):
+        qc = QuantumCircuit(3)
+        qc.h(0)
+        qc.cx(0, 1)
+        qc.barrier()
+        qc.cx(1, 2)
+        qc.rz(0.3, 2)
+        forced = [4, "rz", 2, 0.5, 0.5]
+        monitored = rq1.force_monitor(qc, "fixture.qasm", forced)
+        (group,) = monitored.metadata["qmon_monitor_groups"]
+        self.assertEqual(group["replay_source_gate_indices"], (0, 1, 2, 3, 4))
+        self.assertEqual(
+            [
+                monitored.data[index].operation.name
+                for index in group["replay_data_indices"]
+            ],
+            ["h", "cx", "barrier", "cx", "rz"],
+        )
+        with mock.patch.object(
+            entanglement_disturbance,
+            "_cone_gates",
+            lambda cone: transformation(qc, 2, cone, []),
+        ):
+            nested = rq1.force_monitor(qc, "fixture.qasm", forced)
+        self.assertEqual(monitored, nested)
+
+    def test_basis_rotation_maps_separable_target_to_zero(self):
+        monitored = rq1.force_monitor(
+            _product(), "product.qasm", [0, "h", 0, 0.5, 0.5]
+        )
+        rotation = next(
+            instruction.operation.to_matrix()
+            for instruction in monitored.data
+            if instruction.operation.name == "unitary"
+        )
+        rotated = rotation @ [2 ** -0.5, 2 ** -0.5]
+        self.assertAlmostEqual(abs(rotated[0]), 1.0, places=13)
+        self.assertAlmostEqual(abs(rotated[1]), 0.0, places=13)
+
+    def test_basis_rotation_maps_principal_eigenvector_to_zero(self):
+        for qc in (_bell(), _chain()):
+            for point in rq1.enumerate_acted_points(qc):
+                with self.subTest(gate=point["gate"], qubit=point["qubit"]):
+                    prefix = qc.copy_empty_like()
+                    for instruction in qc.data[:point["gate"] + 1]:
+                        prefix.append(instruction.operation, instruction.qubits)
+                    others = [
+                        index for index in range(qc.num_qubits)
+                        if index != point["qubit"]
+                    ]
+                    rho = partial_trace(
+                        Statevector.from_instruction(prefix), others
+                    ).data
+                    rotation = entanglement_disturbance._second_read_rotation(
+                        qc, point["gate"], point["qubit"]
+                    )
+                    np.testing.assert_allclose(
+                        rotation @ rotation.conj().T, np.eye(2), atol=1e-13
+                    )
+                    np.testing.assert_allclose(
+                        rotation @ rho @ rotation.conj().T,
+                        np.diag(np.linalg.eigvalsh(rho)[::-1]),
+                        atol=1e-13,
+                    )
+
+    def test_second_read_leaves_the_fidelity_unchanged(self):
+        circuit = QuantumCircuit(3)
+        circuit.ry(0.7, 0)
+        circuit.cx(0, 1)
+        circuit.ry(0.4, 1)
+        circuit.cx(1, 2)
+        circuit.h(2)
+        for qc in (_bell(), circuit):
+            reference_circuit = qc.copy()
+            reference_circuit.remove_final_measurements()
+            reference = Statevector.from_instruction(reference_circuit).data
+            local_values = rq1._local_quantities(qc)
+            for point in rq1.enumerate_acted_points(qc):
+                local = local_values[(point["gate"], point["qubit"])]
+                forced = [
+                    point["gate"], point["gate_name"], point["qubit"],
+                    local["p0"], local["p1"],
+                ]
+                both_reads = rq1.force_monitor(qc, "fixture.qasm", forced)
+                with mock.patch.object(
+                    entanglement_disturbance,
+                    "_add_second_read",
+                    lambda monitored, rotation: monitored,
+                ):
+                    first_read = rq1.force_monitor(qc, "fixture.qasm", forced)
+                self.assertGreater(len(both_reads.data), len(first_read.data))
+                fidelity = rq1.exact_state_fidelity_to(
+                    both_reads, qc.num_qubits, reference
+                )
+                self.assertAlmostEqual(
+                    fidelity,
+                    rq1.exact_state_fidelity_to(
+                        first_read, qc.num_qubits, reference
+                    ),
+                    delta=rq1.LAW_TOLERANCE,
+                )
+                self.assertAlmostEqual(
+                    1.0 - fidelity,
+                    3.0 * local["det_rho"],
+                    delta=rq1.LAW_TOLERANCE,
+                )
+
+    def _check_register_evaluator(self, qc):
+        ancilla_counts = set()
+        for point, det_rho, monitored, reference in _forced_monitors(qc):
+            with self.subTest(gate=point["gate"], qubit=point["qubit"]):
+                fidelity = entanglement_disturbance.register_state_fidelity_to(
+                    monitored, qc.num_qubits, reference
+                )
+                self.assertAlmostEqual(
+                    fidelity,
+                    rq1.exact_state_fidelity_to(
+                        monitored, qc.num_qubits, reference
+                    ),
+                    delta=rq1.LAW_TOLERANCE,
+                )
+                self.assertAlmostEqual(
+                    1.0 - fidelity, 3.0 * det_rho, delta=rq1.LAW_TOLERANCE
+                )
+            ancilla_counts.add(monitored.num_qubits - qc.num_qubits)
+        return ancilla_counts
+
+    def test_register_evaluator_at_locations_without_ancillas(self):
+        self.assertEqual(self._check_register_evaluator(_product()), {0})
+
+    def test_register_evaluator_when_the_cone_covers_every_qubit(self):
+        qc = _chain()
+        self.assertIn(
+            qc.num_qubits - 1, self._check_register_evaluator(qc)
+        )
+
+    def test_register_evaluator_with_final_measurements(self):
+        qc = _bell()
+        self.assertEqual(qc.data[-1].operation.name, "measure")
+        self.assertEqual(self._check_register_evaluator(qc), {0, 1})
+
+    def test_register_evaluator_rejects_other_structures(self):
+        qc = _chain()
+        forced = [4, "h", 2, 0.5, 0.5]
+        monitored = rq1.force_monitor(qc, "fixture.qasm", forced)
+        reference = Statevector.from_instruction(qc).data
+        names = [instruction.operation.name for instruction in monitored.data]
+        second_read = [
+            index for index, name in enumerate(names) if name == "measure"
+        ][1]
+
+        with mock.patch.object(
+            entanglement_disturbance,
+            "_add_second_read",
+            lambda monitored, rotation: monitored,
+        ):
+            first_read = rq1.force_monitor(qc, "fixture.qasm", forced)
+        ancilla_in_tail = monitored.copy()
+        ancilla_in_tail.x(qc.num_qubits)
+        changed_replay = monitored.copy()
+        changed_replay.data.insert(
+            second_read + 1 + monitored.num_qubits - qc.num_qubits + 1,
+            changed_replay.data[second_read - 1],
+        )
+        missing_reset = monitored.copy()
+        del missing_reset.data[second_read + 2]
+        program_gate_in_replay = monitored.copy()
+        program_gate_in_replay.data.insert(
+            second_read - 1, monitored.data[0]
+        )
+        for label, circuit in (
+            ("first read alone", first_read),
+            ("ancilla gate in the tail", ancilla_in_tail),
+            ("changed second replay", changed_replay),
+            ("ancilla without reset", missing_reset),
+            ("program gate in the replay", program_gate_in_replay),
+        ):
+            with self.subTest(label):
+                with self.assertRaisesRegex(
+                    rq1.ProtocolError, "forced-monitor structure"
+                ):
+                    entanglement_disturbance.register_state_fidelity_to(
+                        circuit, qc.num_qubits, reference
+                    )
+
+    def test_largest_register_of_forced_monitor(self):
+        qc = _chain()
+        monitored = rq1.force_monitor(qc, "fixture.qasm", [4, "h", 2, 0.5, 0.5])
+        self.assertEqual(monitored.num_qubits, 5)
+        self.assertEqual(rq1.largest_register_qubits(monitored, 3), 3)
+        self.assertEqual(rq1.largest_register_qubits(monitored, 2), 4)
 
     def test_original_resource_cap_accounts_for_every_point(self):
         with tempfile.TemporaryDirectory() as temporary:

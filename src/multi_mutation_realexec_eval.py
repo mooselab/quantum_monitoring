@@ -1,55 +1,51 @@
 """Finite-shot, real-execution evaluation for simultaneous gate mutations.
 
+Role in RQ3
+===========
+This module evaluates the statistical, projection and dynamic-ancilla
+assertions and MQT on the variants with one, two and three simultaneous
+faults (``m1``, ``m2``, ``m3``), each checkpoint in its own run on a prefix of
+the jointly mutated circuit.  ``--merge`` joins record files and
+``--aggregate`` checks and summarizes a merged file.
+``inputs/rq3_multi_fault_dataset.json.gz`` stores the outcomes of these three
+modes.  The ``qmon`` and ``qmon_pernode`` methods take the first read of each
+deployed checkpoint; QMon with both reads is evaluated on the same variants
+by ``rq3_two_read_run.py``.
+
 Protocol
 ========
-For every eligible circuit in the RQ3 circuit set and seeds 1 to 5, this
-module reproduces the deterministic mutation stream from
-``multi_mutation_eval.py`` for four modes: one, two, and three independently
-selected gates (``m1``, ``m2``, ``m3``), and ``clus``, a two-qubit gate plus
-up to two nearby downstream gates touching the same qubits.  Replacement
-gate draws are seeded independently with ``crc32(f"{key}|{seed}|{gate}")``.
-The exact selected gate order, seed, original operation, and replacement
-operation are stored in every record, and each single replacement used by a
-masking check is regenerated with that same seed.
+For every eligible circuit in the RQ3 circuit set and seeds 1 to 5, modes
+``m1``, ``m2``, and ``m3`` apply the first one, two, and three mutations of
+that seed in ``inputs/rq3_single_error_manifest.json``.  Mode ``clus`` mutates
+a two-qubit gate plus up to two nearby downstream gates touching the same
+qubits, selected with the stream of ``multi_mutation_eval.py``; its
+replacement gate draws are seeded independently with
+``crc32(f"{key}|{seed}|{gate}")``, and each single replacement used by its
+masking check is regenerated with that same seed.  The exact selected gate
+order, seed, original operation, and replacement operation are stored in
+every record.
 
-The oracle, monitor plan, expected node states, original backward cones, and
-QMon batches are built from the ORIGINAL intended circuit by
-``rq3_realexec_eval.Oracle``.  The jointly mutated circuit is what all methods
-execute.  A checkpoint is affected exactly when at least one mutated gate is
-in its original backward cone.  The evaluator imports the current RQ3 shot
-budget (8192), familywise alpha (0.01), method list, statistical/Proq/Liu/MQT
-runners, final-output probabilities, and branch-mixture QMon machinery.
-Sampling methods retain RQ3's per-node deterministic seed formula and its
-Bonferroni denominators (K_qmon for QMon, K for statistical assertions).
-MQT remains simulation-only and retains RQ3's applicability and timeout
-rules.
+The oracle, deployment plan, expected node states, and original backward
+cones are built from the original circuit by ``rq3_realexec_eval.Oracle``.
+The jointly mutated circuit is what all methods execute.  A checkpoint is
+affected exactly when at least one mutated gate is in its original backward
+cone.  The evaluator imports the RQ3 shot budget (8192), familywise alpha
+(0.01), method list, statistical/Proq/Liu/MQT runners, and final-output
+probabilities.  Sampling methods keep RQ3's per-node deterministic seed
+formula and its Bonferroni denominators.  MQT keeps RQ3's applicability and
+timeout rules.
 
-Concretely, QMon samples each branch-mixture read of the generated
-monitoring circuit with an exact
-binomial test (or any-wrong-outcome rule for deterministic plans);
 ``statistical`` runs each affected mutant prefix on Aer and applies the
-published chi-square test with RQ3's exact-binomial low-count fallback;
-``proq`` executes pytket's ProjectorAssertionBox; ``liu`` executes the
-authors' classical/superposition assertion circuit on Aer; and ``mqt`` calls
-the official debugger DD backend without claiming hardware executions.
+chi-square test with RQ3's exact-binomial low-count fallback; ``proq``
+executes pytket's ProjectorAssertionBox; ``liu`` executes the authors'
+classical/superposition assertion circuit on Aer; and ``mqt`` calls the
+official debugger DD backend.
 
 Unlike RQ3's early-exit scan, this module scans every checkpoint.  The first
 flag is still the detection/localization result that early exit would have
 returned, while the union of ALL flagged nodes' original cones supplies the
 multi-fault ``loc_all`` metric.  ``loc_any`` is only a structural cone-hit
 diagnostic for the first flag, not a separate empirical signal.
-
-Differences from ``multi_mutation_eval.py``
-===========================================
-The old experiment scored exact reduced-density-matrix surrogates at the
-shot-to-infinity limit and did not execute QMon's monitoring circuit.  This
-extension uses the actual finite-shot mechanisms in ``rq3_realexec_eval``.
-For a true multi-gate mutant, every affected/healing decision uses the FULL
-set of fault gates.  If an upstream monitor can collapse an entangled qubit
-or heal a state affected by any fault, the generated joint-mutant monitoring
-circuit is branch-simulated before later reads.  Final reads are taken from
-the first batch's monitoring circuit under the same rule.  Singleton contexts delegate to
-the current RQ3 implementation verbatim, preserving the ``m1`` QMon path.
 
 Assumptions and limitations
 ===========================

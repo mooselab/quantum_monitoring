@@ -1,0 +1,44 @@
+{
+ "calibration_date": "2021-03-15T15:02:06-04:00",
+ "gates": {
+  "cx": {
+   "average_infidelity": 0.008991629692972194,
+   "depolarizing_parameter": 0.0043364626822982,
+   "duration_s": 4.053333333333333e-07,
+   "thermal_infidelity": 0.005764279263163585
+  },
+  "id": {
+   "average_infidelity": 0.0002871165231669008,
+   "depolarizing_parameter": 0.00015122898511845545,
+   "duration_s": 3.5555555555555554e-08,
+   "thermal_infidelity": 0.00021153402068296856
+  },
+  "rz": {
+   "average_infidelity": 0.0,
+   "depolarizing_parameter": 0.0,
+   "duration_s": 0.0,
+   "thermal_infidelity": 0.0
+  },
+  "sx": {
+   "average_infidelity": 0.0002871165231669008,
+   "depolarizing_parameter": 0.00015122898511845545,
+   "duration_s": 3.5555555555555554e-08,
+   "thermal_infidelity": 0.00021153402068296856
+  },
+  "x": {
+   "average_infidelity": 0.0002871165231669008,
+   "depolarizing_parameter": 0.00015122898511845545,
+   "duration_s": 3.5555555555555554e-08,
+   "thermal_infidelity": 0.00021153402068296856
+  }
+ },
+ "measurement_duration_s": 5.201777777777777e-06,
+ "readout_0_to_1": 0.0116,
+ "readout_1_to_0": 0.0232,
+ "reset_duration_s": 1e-06,
+ "reset_error": 0.001,
+ "source": "qiskit_ibm_runtime.fake_provider.FakeMontrealV2",
+ "source_package_version": "0.47.0",
+ "t1_s": 9.959998284255901e-05,
+ "t2_s": 7.793063272814979e-05
+}

@@ -1,0 +1,448 @@
+{
+ "population": {
+  "candidate_covered_site_gates": [
+   "ry"
+  ],
+  "candidate_covered_sites": 14,
+  "candidate_covered_variants": 168,
+  "circuits": 14,
+  "circuits_with_candidate_covered_sites": 7,
+  "correct_tests_per_scale": 280,
+  "not_candidate_covered_variants": 336,
+  "parameter_faults": 420,
+  "phase_faults": 84,
+  "site_gates": {
+   "rx": 9,
+   "ry": 33
+  },
+  "sites": 42,
+  "variants": 504
+ },
+ "scales": {
+  "0": {
+   "detected": [
+    {
+     "delta_rad": 0.02,
+     "dynamic_ancilla": 0,
+     "fault": "parameter",
+     "projection": 0,
+     "qmon": 0,
+     "statistical": 1,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.05,
+     "dynamic_ancilla": 18,
+     "fault": "parameter",
+     "projection": 21,
+     "qmon": 24,
+     "statistical": 23,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.1,
+     "dynamic_ancilla": 28,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 28,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 28,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 12,
+     "fault": "phase",
+     "projection": 12,
+     "qmon": 12,
+     "statistical": 0,
+     "variants": 14
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 13,
+     "fault": "phase",
+     "projection": 13,
+     "qmon": 13,
+     "statistical": 0,
+     "variants": 14
+    }
+   ],
+   "false_alarms": {
+    "dynamic_ancilla": {
+     "flags": 0,
+     "tests": 280
+    },
+    "projection": {
+     "flags": 0,
+     "tests": 280
+    },
+    "qmon": {
+     "flags": 0,
+     "tests": 280
+    },
+    "statistical": {
+     "flags": 5,
+     "tests": 280
+    }
+   }
+  },
+  "0.25": {
+   "detected": [
+    {
+     "delta_rad": 0.02,
+     "dynamic_ancilla": 1,
+     "fault": "parameter",
+     "projection": 0,
+     "qmon": 2,
+     "statistical": 1,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.05,
+     "dynamic_ancilla": 0,
+     "fault": "parameter",
+     "projection": 0,
+     "qmon": 16,
+     "statistical": 19,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.1,
+     "dynamic_ancilla": 7,
+     "fault": "parameter",
+     "projection": 20,
+     "qmon": 27,
+     "statistical": 26,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 24,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 28,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 7,
+     "fault": "phase",
+     "projection": 12,
+     "qmon": 11,
+     "statistical": 0,
+     "variants": 14
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 12,
+     "fault": "phase",
+     "projection": 13,
+     "qmon": 12,
+     "statistical": 0,
+     "variants": 14
+    }
+   ],
+   "false_alarms": {
+    "dynamic_ancilla": {
+     "flags": 4,
+     "tests": 280
+    },
+    "projection": {
+     "flags": 1,
+     "tests": 280
+    },
+    "qmon": {
+     "flags": 2,
+     "tests": 280
+    },
+    "statistical": {
+     "flags": 3,
+     "tests": 280
+    }
+   }
+  },
+  "0.5": {
+   "detected": [
+    {
+     "delta_rad": 0.02,
+     "dynamic_ancilla": 0,
+     "fault": "parameter",
+     "projection": 0,
+     "qmon": 3,
+     "statistical": 3,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.05,
+     "dynamic_ancilla": 0,
+     "fault": "parameter",
+     "projection": 0,
+     "qmon": 20,
+     "statistical": 23,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.1,
+     "dynamic_ancilla": 2,
+     "fault": "parameter",
+     "projection": 7,
+     "qmon": 26,
+     "statistical": 26,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 23,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 28,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 6,
+     "fault": "phase",
+     "projection": 9,
+     "qmon": 9,
+     "statistical": 0,
+     "variants": 14
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 12,
+     "fault": "phase",
+     "projection": 12,
+     "qmon": 12,
+     "statistical": 0,
+     "variants": 14
+    }
+   ],
+   "false_alarms": {
+    "dynamic_ancilla": {
+     "flags": 0,
+     "tests": 280
+    },
+    "projection": {
+     "flags": 1,
+     "tests": 280
+    },
+    "qmon": {
+     "flags": 1,
+     "tests": 280
+    },
+    "statistical": {
+     "flags": 1,
+     "tests": 280
+    }
+   }
+  },
+  "1": {
+   "detected": [
+    {
+     "delta_rad": 0.02,
+     "dynamic_ancilla": 0,
+     "fault": "parameter",
+     "projection": 0,
+     "qmon": 0,
+     "statistical": 4,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.05,
+     "dynamic_ancilla": 0,
+     "fault": "parameter",
+     "projection": 0,
+     "qmon": 19,
+     "statistical": 17,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.1,
+     "dynamic_ancilla": 1,
+     "fault": "parameter",
+     "projection": 3,
+     "qmon": 25,
+     "statistical": 26,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 18,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 28,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 5,
+     "fault": "phase",
+     "projection": 10,
+     "qmon": 9,
+     "statistical": 0,
+     "variants": 14
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 11,
+     "fault": "phase",
+     "projection": 12,
+     "qmon": 12,
+     "statistical": 0,
+     "variants": 14
+    }
+   ],
+   "false_alarms": {
+    "dynamic_ancilla": {
+     "flags": 2,
+     "tests": 280
+    },
+    "projection": {
+     "flags": 3,
+     "tests": 280
+    },
+    "qmon": {
+     "flags": 1,
+     "tests": 280
+    },
+    "statistical": {
+     "flags": 3,
+     "tests": 280
+    }
+   }
+  },
+  "2": {
+   "detected": [
+    {
+     "delta_rad": 0.02,
+     "dynamic_ancilla": 0,
+     "fault": "parameter",
+     "projection": 1,
+     "qmon": 0,
+     "statistical": 2,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.05,
+     "dynamic_ancilla": 0,
+     "fault": "parameter",
+     "projection": 0,
+     "qmon": 14,
+     "statistical": 14,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.1,
+     "dynamic_ancilla": 2,
+     "fault": "parameter",
+     "projection": 0,
+     "qmon": 25,
+     "statistical": 24,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 11,
+     "fault": "parameter",
+     "projection": 26,
+     "qmon": 27,
+     "statistical": 26,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 25,
+     "fault": "parameter",
+     "projection": 28,
+     "qmon": 28,
+     "statistical": 28,
+     "variants": 28
+    },
+    {
+     "delta_rad": 0.2,
+     "dynamic_ancilla": 2,
+     "fault": "phase",
+     "projection": 7,
+     "qmon": 6,
+     "statistical": 0,
+     "variants": 14
+    },
+    {
+     "delta_rad": 0.5,
+     "dynamic_ancilla": 11,
+     "fault": "phase",
+     "projection": 12,
+     "qmon": 12,
+     "statistical": 0,
+     "variants": 14
+    }
+   ],
+   "false_alarms": {
+    "dynamic_ancilla": {
+     "flags": 8,
+     "tests": 280
+    },
+    "projection": {
+     "flags": 1,
+     "tests": 280
+    },
+    "qmon": {
+     "flags": 6,
+     "tests": 280
+    },
+    "statistical": {
+     "flags": 2,
+     "tests": 280
+    }
+   }
+  }
+ }
+}

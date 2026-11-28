@@ -2,17 +2,15 @@
   "schema": "qmon-figure-metadata-v1",
   "rq1": {
     "law_violation_count": 0,
-    "maximum_absolute_law_residual": 2.2359891715950653E-13,
-    "numerical_zero_count_at_1e-12": 18335,
-    "plotted_exact_evaluation_count": 45250,
+    "maximum_absolute_law_residual": 3.17433579422044e-13,
+    "numerical_zero_count_at_1e-12": 22332,
+    "plotted_exact_evaluation_count": 56386,
     "plotting_policy": "all exact successful evaluations; no subsampling",
-    "positive_score_count": 26915,
-    "source_artifact_file_sha256": "60a66a7d9973c41c8e3943b855f45e3184f606276eb99fa1312651a16599ce1a",
-    "source_artifact_sha256": "be9a19b827597f149af27a1aa28da1f435877d0a666d3c8d9c2732af79df9e7c",
+    "positive_score_count": 34054,
+    "retained_plot_data": "../core/rq1_forced_monitor.csv.gz",
+    "retained_plot_data_sha256": "87333d3d526dd9752ee78d6ced4b6ee44f948da3b9ed4cf430845161c2a528bd",
     "terminal_point_counts": {
-      "resource_limit": 6409,
-      "success": 45250,
-      "timeout": 4727
+      "success": 56386
     }
   },
   "scalability": {

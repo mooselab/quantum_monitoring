@@ -1,38 +1,18 @@
 """
-Unified RQ3 evaluation (v2): QMon vs four assertion baselines, each scored
-under its OWN execution model, on a per-execution detect+localize metric.
+RQ3 helpers and scoring in the exact (shot-to-infinity) limit.
 
-Why v2: the first version scored every method from one shared exact reduced
-density matrix, which (a) never exercised QMon's measure+reset+replay
-mechanism, (b) erased the single-run vs destructive-K-reruns vs simulation-only
-distinction that is QMon's whole point, and (c) gave the destructive/sim
-baselines a free noise-free read at every node. This rebuild fixes that.
+``monitored_nodes`` (numerical candidates), ``marginals`` (expected one-qubit
+states), ``final_probs`` (final-output probabilities) and
+``unitary_gate_indices`` are imported by the RQ3 and RQ4 modules.
 
-Execution models (the trade-off axis):
-  QMon          ONE non-destructive run reads every monitored node's measured
-                |1> frequency at S shots (justified: the no-disturbance lemma
-                and test_exact_execution show the reconstructed run's
-                mid-circuit measurement distribution equals the marginal; a
-                validation sample actually runs run_reconstructed_exact).
-  Proq / HM /   DESTRUCTIVE: one checkpoint per run, so K monitorable nodes
-  Liu           need up to K separate runs, each at the SAME S shots.
-  MQT debugger  SIMULATION-ONLY (reads the simulated statevector; not
-                hardware-realizable by no-cloning); localizes with its own
-                diagnostics, so QMon is NOT uniquely a localizer.
-
-Per-node decision quantity (then sampled at S shots for the shot-based
-methods; MQT is exact since it reads the sim state):
-  qmon          |freq_obs(|1>) - p1_expected| >= tol     (Z-basis marginal)
+``per_node_flag`` gives the per-node decision quantity of each method
+without sampling:
+  qmon          |freq_obs(|1>) - p1_expected| >= tol     (first read)
   statistical   chi-square GOF of sampled marginal counts (Huang-Martonosi)
   proq          1 - <psi_exp|rho_obs|psi_exp> > tol      (projector fidelity)
   liu           1 - <Phi_exp|rho_obs|Phi_exp> > tol      (ancilla, every node)
   mqt           1 - |<psi_exp|psi_obs>| > tol, or backend
                 unevaluable/refusal outcome
-
-Honest accounting: at a separable node the fidelity methods (proq, mqt, liu)
-have detection power >= qmon's Z-marginal (a phase change |+>->|-> is invisible
-to qmon, caught by fidelity). QMon's win is the per-EXECUTION axis, not raw
-per-node power.
 """
 from pathlib import Path
 

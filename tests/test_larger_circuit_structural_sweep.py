@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
+import random
 import tempfile
 import unittest
+from unittest import mock
 
 from qiskit import QuantumCircuit
 
 import larger_circuit_structural_sweep as sweep
 import scalability_v2 as scalability
+from batch_partition import first_fit_decreasing_partition
 
 
 class ForwardBitsetConeTests(unittest.TestCase):
@@ -124,6 +129,16 @@ class RetainedSourceResultTests(unittest.TestCase):
         / "larger_circuits_144.jsonl"
     )
     SUMMARY_PATH = SUBSET_PATH.with_name("structural_summary.json")
+    COSTS_PATH = SUBSET_PATH.with_name("structural_costs.json.gz")
+    # Qmax: fully deployable circuits, group and location coverage (%),
+    # batches (mean, median, P75), multiplier (mean, median, P75).
+    REPORTED_PLANNING = {
+        60: (118, 37.89, 37.74, (797.08, 6, 85), (1595.3, 12.7, 242.6)),
+        70: (118, 41.88, 42.41, (761.98, 6, 85), (1623.0, 14.7, 234.7)),
+        80: (133, 68.26, 69.09, (1529.53, 6, 121), (3088.2, 24.8, 354.0)),
+        90: (133, 68.51, 69.43, (1299.02, 5.5, 97), (2862.7, 28.2, 343.0)),
+        100: (144, 100.0, 100.0, (2163.0, 5, 156), (4424.4, 28.9, 436.4)),
+    }
 
     def test_only_the_144_record_input_is_accepted(self) -> None:
         self.assertEqual(
@@ -211,11 +226,106 @@ class RetainedSourceResultTests(unittest.TestCase):
             source["plot_data_sha256"],
             hashlib.sha256(plot_path.read_bytes()).hexdigest(),
         )
+        self.assertEqual(source["structural_costs"], self.COSTS_PATH.name)
+        self.assertEqual(
+            source["structural_costs_sha256"],
+            sweep.file_sha256(self.COSTS_PATH),
+        )
         self.assertEqual(summary["population"]["circuits"], 144)
         rows = summary["structural_planning"]["reported_rounded_values"]
         self.assertEqual([row["qmax"] for row in rows], list(sweep.QMAX_VALUES))
         self.assertEqual(rows[-1]["fully_deployable"], 144)
         self.assertEqual(rows[-1]["selected_group_coverage_percent"], 100.0)
+
+    def test_summary_holds_the_reported_planning_values(self) -> None:
+        summary = json.loads(self.SUMMARY_PATH.read_text(encoding="ascii"))
+        planning = summary["structural_planning"]
+        self.assertEqual(
+            planning["operation_multiplier"]["formula"],
+            "(B*m + 2*G + 5*E + N_reset) / m",
+        )
+        observed = {
+            row["qmax"]: (
+                row["fully_deployable"],
+                row["selected_group_coverage_percent"],
+                row["selected_location_coverage_percent"],
+                tuple(
+                    row["batch_count"][key]
+                    for key in ("mean", "median", "percentile_75")
+                ),
+                tuple(
+                    row["operation_multiplier"][key]
+                    for key in ("mean", "median", "percentile_75")
+                ),
+            )
+            for row in planning[sweep.REPORT_ROWS_KEY]
+        }
+        self.assertEqual(observed, self.REPORTED_PLANNING)
+        largest = planning[sweep.REPORT_ROWS_KEY][-1]
+        self.assertEqual(largest["batch_count"]["maximum"], 134893)
+        self.assertEqual(largest["operation_multiplier"]["maximum"], 229306.3)
+
+    def test_summary_rows_without_an_ilp_check_are_recomputed(self) -> None:
+        summary = json.loads(self.SUMMARY_PATH.read_text(encoding="ascii"))
+        records = sweep.load_source_records(self.SUBSET_PATH)
+        with gzip.open(self.COSTS_PATH, "rt", encoding="ascii") as handle:
+            costs = json.load(handle)
+        structures = sweep.stored_structures(records, costs)
+        checked = []
+
+        def keep_ffd_plan(structure, qmax):
+            checked.append((structure["original_qubits"], qmax))
+            return sweep.ffd_plan(structure, qmax)
+
+        with mock.patch.object(sweep, "partition_structure", keep_ffd_plan):
+            rows = sweep.reported_planning(structures)[sweep.REPORT_ROWS_KEY]
+        # One plan reaches the ILP check: extension:hhl:q20 at Qmax = 60.
+        self.assertEqual(checked, [(20, 60)])
+        stored = summary["structural_planning"][sweep.REPORT_ROWS_KEY]
+        self.assertEqual(rows[1:], stored[1:])
+        for key in (
+            "fully_deployable",
+            "selected_group_coverage_percent",
+            "selected_location_coverage_percent",
+        ):
+            self.assertEqual(rows[0][key], stored[0][key])
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("gurobipy"), "gurobipy is not installed"
+    )
+    def test_summary_is_recomputed_from_the_stored_group_costs(self) -> None:
+        summary = json.loads(self.SUMMARY_PATH.read_text(encoding="ascii"))
+        records = sweep.load_source_records(self.SUBSET_PATH)
+        with gzip.open(self.COSTS_PATH, "rt", encoding="ascii") as handle:
+            costs = json.load(handle)
+        structures = sweep.stored_structures(records, costs)
+        self.assertEqual(
+            sum(row["candidate_gate_node_count"] for row in structures),
+            summary["candidate_selection"]["selected_groups"],
+        )
+        self.assertEqual(
+            sum(row["candidate_monitor_event_count"] for row in structures),
+            summary["candidate_selection"]["selected_locations"],
+        )
+        with mock.patch.dict(os.environ, {"QMON_MILP_SOLVER": "gurobi"}):
+            planning = sweep.reported_planning(structures)
+        self.assertEqual(planning, summary["structural_planning"])
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("gurobipy"), "gurobipy is not installed"
+    )
+    def test_ilp_check_gives_21_batches_for_hhl_q20_at_qmax_60(self) -> None:
+        records = sweep.load_source_records(self.SUBSET_PATH)
+        record = next(
+            row for row in records if row["attempt_id"] == "extension:hhl:q20"
+        )
+        structure = sweep.structure_from_instrumentation(
+            record["instrumentation"]
+        )
+        self.assertEqual(sweep.ffd_plan(structure, 60)["batch_count"], 22)
+        with mock.patch.dict(os.environ, {"QMON_MILP_SOLVER": "gurobi"}):
+            plan = sweep.ffd_ilp_plan(structure, 60)
+        self.assertEqual(plan["batch_count"], 21)
 
 
 class SweepPartitionTests(unittest.TestCase):
@@ -274,6 +384,178 @@ class SweepPartitionTests(unittest.TestCase):
         self.assertEqual(rows[-1]["deployed_gate_node_count"], 4)
         self.assertFalse(rows[0]["fully_deployable"])
         self.assertTrue(rows[-1]["fully_deployable"])
+
+    def test_operation_counts_use_two_reads_and_two_replays(self) -> None:
+        structure = {
+            "original_qubits": 50,
+            "original_unitary_gate_count_m": 20,
+            "monitorable_node_count": 5,
+            "monitorable_gate_node_count": 4,
+            "candidate_monitor_event_count": 5,
+            "candidate_gate_node_count": 4,
+            "terminally_measured_qubits": [],
+            "free_final_read_event_count": 0,
+            "diagnostic_selected_per_event_cone_gate_occurrences": 20,
+            "diagnostic_selected_per_event_cone_qubit_occurrences": 20,
+            "diagnostic_candidate_per_event_cone_gate_occurrences": 20,
+            "diagnostic_candidate_per_event_cone_qubit_occurrences": 20,
+            "diagnostic_selected_per_event_extra_cone_qubit_occurrences": 16,
+            "gate_node_costs": [
+                {
+                    "gate": gate,
+                    "monitor_qubits": [0, 1] if gate == 3 else [0],
+                    "monitor_event_count": 2 if gate == 3 else 1,
+                    "extra_qubit_demand": demand,
+                    "cone_qubit_union_count": demand + 1,
+                    "cone_gate_union_count": gate + 1,
+                }
+                for gate, demand in enumerate((5, 15, 25, 45))
+            ],
+        }
+        # Qmax = 70: B = 1, G = 3, E = 2, N_reset = 20.
+        # Qmax = 100: B = 2, G = 10, E = 5, N_reset = 90.
+        expected = {
+            70: (1, 6, 2, 4, 4, 20, 20 + 6 + 10 + 20),
+            100: (2, 20, 5, 10, 10, 90, 40 + 20 + 25 + 90),
+        }
+        for qmax, counts in expected.items():
+            row = sweep.partition_structure(structure, qmax)
+            self.assertEqual(
+                (
+                    row["batch_count"],
+                    row["planned_replay_gate_executions"],
+                    row["planned_basis_rotation_operations"],
+                    row["planned_monitor_measurement_operations"],
+                    row["planned_monitor_reset_operations"],
+                    row["planned_replay_ancilla_reset_operations"],
+                    row["planned_total_counted_operations"],
+                ),
+                counts,
+            )
+            self.assertEqual(
+                row["planned_counted_operation_multiplier"], counts[-1] / 20
+            )
+            plan = sweep.ffd_plan(structure, qmax)
+            self.assertEqual(plan, {key: row[key] for key in plan})
+
+    def test_ffd_batch_count_matches_first_fit_decreasing(self) -> None:
+        generator = random.Random(0)
+        for _ in range(200):
+            capacity = generator.randint(1, 30)
+            demands = [
+                generator.randint(0, capacity)
+                for _ in range(generator.randint(0, 40))
+            ]
+            constraint = {"num_oq": 10} | {
+                gate: {"num_eq": demand} for gate, demand in enumerate(demands)
+            }
+            batches, _, _ = first_fit_decreasing_partition(
+                constraint, 10 + capacity
+            )
+            self.assertEqual(
+                sweep.ffd_batch_count(demands, capacity), len(batches)
+            )
+
+    @staticmethod
+    def structure_with_demands(demands: tuple[int, ...]) -> dict:
+        """Return a 50-qubit structure with one group per ancilla demand."""
+        return {
+            "original_qubits": 50,
+            "original_unitary_gate_count_m": 20,
+            "monitorable_node_count": len(demands),
+            "monitorable_gate_node_count": len(demands),
+            "candidate_monitor_event_count": len(demands),
+            "candidate_gate_node_count": len(demands),
+            "terminally_measured_qubits": [],
+            "free_final_read_event_count": 0,
+            "diagnostic_selected_per_event_cone_gate_occurrences": 0,
+            "diagnostic_selected_per_event_cone_qubit_occurrences": 0,
+            "diagnostic_candidate_per_event_cone_gate_occurrences": 0,
+            "diagnostic_candidate_per_event_cone_qubit_occurrences": 0,
+            "diagnostic_selected_per_event_extra_cone_qubit_occurrences": 0,
+            "gate_node_costs": [
+                {
+                    "gate": gate,
+                    "monitor_qubits": [0],
+                    "monitor_event_count": 1,
+                    "extra_qubit_demand": demand,
+                    "cone_qubit_union_count": demand + 1,
+                    "cone_gate_union_count": 1,
+                }
+                for gate, demand in enumerate(demands)
+            ],
+        }
+
+    def test_lower_bound_is_at_most_the_minimum_batch_count(self) -> None:
+        def minimum_batch_count(demands: list[int], capacity: int) -> int:
+            best = len(demands)
+
+            def place(index: int, loads: list[int]) -> None:
+                nonlocal best
+                if len(loads) >= best:
+                    return
+                if index == len(demands):
+                    best = len(loads)
+                    return
+                for batch, load in enumerate(loads):
+                    if load + demands[index] <= capacity:
+                        loads[batch] += demands[index]
+                        place(index + 1, loads)
+                        loads[batch] -= demands[index]
+                place(index + 1, loads + [demands[index]])
+
+            place(0, [])
+            return best
+
+        self.assertEqual(
+            sweep.batch_count_lower_bound([4, 4, 3, 3, 3, 3], 10), 2
+        )
+        self.assertEqual(
+            sweep.batch_count_lower_bound([6, 6, 6, 5, 5, 5], 10), 5
+        )
+        generator = random.Random(0)
+        for _ in range(300):
+            capacity = generator.randint(1, 12)
+            demands = [
+                generator.randint(0, capacity)
+                for _ in range(generator.randint(0, 8))
+            ]
+            minimum = minimum_batch_count(demands, capacity)
+            self.assertLessEqual(
+                sweep.batch_count_lower_bound(demands, capacity), minimum
+            )
+            self.assertLessEqual(
+                minimum, sweep.ffd_batch_count(demands, capacity)
+            )
+
+    def test_ilp_check_takes_one_fewer_batch(self) -> None:
+        # FFD: (4, 4), (3, 3, 3), (3). One fewer: (4, 3, 3), (4, 3, 3).
+        structure = self.structure_with_demands((4, 4, 3, 3, 3, 3))
+        self.assertEqual(sweep.ffd_plan(structure, 60)["batch_count"], 3)
+        plan = sweep.ffd_ilp_plan(structure, 60)
+        self.assertEqual(plan["batch_count"], 2)
+        # B = 2, m = 20, G = 6, E = 6, N_reset = 20.
+        self.assertEqual(
+            plan["planned_total_counted_operations"], 40 + 12 + 30 + 20
+        )
+
+    def test_ilp_check_is_skipped_at_the_lower_bound(self) -> None:
+        structure = self.structure_with_demands((6, 6, 6, 5, 5, 5))
+        with mock.patch.object(sweep, "partition_structure") as partition:
+            plan = sweep.ffd_ilp_plan(structure, 60)
+        partition.assert_not_called()
+        self.assertEqual(plan["batch_count"], 5)
+        self.assertEqual(plan, sweep.ffd_plan(structure, 60))
+
+    def test_ilp_check_runs_for_at_most_120_groups(self) -> None:
+        demands = (4, 4, 3, 3, 3, 3)
+        for groups, batch_count in ((120, 2), (121, 3)):
+            structure = self.structure_with_demands(
+                demands + (groups - len(demands)) * (0,)
+            )
+            self.assertEqual(
+                sweep.ffd_ilp_plan(structure, 60)["batch_count"], batch_count
+            )
 
     def test_structure_tamper_is_rejected(self) -> None:
         structure = {

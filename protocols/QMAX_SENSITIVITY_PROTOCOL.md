@@ -48,7 +48,9 @@ The summary reports, for each budget:
 - source and monitored-circuit depth.
 
 Depth counts executable operations, including measurements and resets, while
-excluding barriers, delays, snapshots, and save directives.
+excluding barriers, delays, snapshots, and save directives. Operation counts
+and depths are those of the emitted circuits, which have the first read and
+one replay per deployed group.
 
 ## Validation
 

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -35,8 +37,14 @@ from fast_analysis import SKIP_OPS
 
 
 SCHEMA = "qmon.larger-circuit-structural-sweep/1"
-TASK_SCHEMA = "qmon.larger-circuit-structural-sweep-task/1"
-SUMMARY_SCHEMA = "qmon.larger-circuit-structural-sweep-summary/1"
+TASK_SCHEMA = "qmon.larger-circuit-structural-sweep-task/2"
+SUMMARY_SCHEMA = "qmon.larger-circuit-structural-sweep-summary/2"
+COSTS_SCHEMA = "qmon.larger-circuit-structural-costs/1"
+# Name of the group-costs file in the source block of the summary.
+COSTS_FILE_NAME = "structural_costs.json.gz"
+REPORT_SCHEMA = "qmon-larger-circuit-structural-summary-v2"
+# Key of the per-Qmax rows in results/larger_circuits/structural_summary.json.
+REPORT_ROWS_KEY = "reported_rounded_values"
 # Checksum and record count of the retained 144-circuit input.
 SOURCE_ARTIFACT_SHA256 = (
     "11b099dbad0df637fcf7b97c1b7096bc85177ea5fde7f8702cb69e34cf47084f"
@@ -118,16 +126,41 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def atomic_json(path: Path, payload: Mapping[str, Any]) -> None:
+def atomic_json(
+    path: Path, payload: Mapping[str, Any], *, sort_keys: bool = True
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     encoded = (
-        json.dumps(payload, sort_keys=True, indent=2, allow_nan=False) + "\n"
+        json.dumps(payload, sort_keys=sort_keys, indent=2, allow_nan=False)
+        + "\n"
     ).encode("ascii")
     with tempfile.NamedTemporaryFile(
         prefix=f".{path.name}.", dir=path.parent, delete=False
     ) as handle:
         staged = Path(handle.name)
         handle.write(encoded)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        os.replace(staged, path)
+    finally:
+        if staged.exists():
+            staged.unlink()
+
+
+def atomic_json_gz(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("ascii")
+    with tempfile.NamedTemporaryFile(
+        prefix=f".{path.name}.", dir=path.parent, delete=False
+    ) as handle:
+        staged = Path(handle.name)
+        with gzip.GzipFile(
+            filename="", fileobj=handle, mode="wb", mtime=0
+        ) as compressed:
+            compressed.write(encoded)
         handle.flush()
         os.fsync(handle.fileno())
     try:
@@ -476,6 +509,52 @@ def _constraint_from_structure(
     return constraint
 
 
+def planned_operation_counts(
+    structure: Mapping[str, Any],
+    deployed_rows: Sequence[Mapping[str, Any]],
+    batch_count: int,
+) -> dict[str, Any]:
+    """Count the operations of a plan with ``batch_count`` batches.
+
+    Each deployed group has two reads and two replays of its union cone.
+    Each deployed location has one basis rotation, two measurements and two
+    resets. The replay ancillas of a group are reset before its second replay.
+    """
+    original_unitary_gate_count = int(
+        structure["original_unitary_gate_count_m"]
+    )
+    deployed_monitor_events = sum(
+        int(row["monitor_event_count"]) for row in deployed_rows
+    )
+    original_gate_executions = batch_count * original_unitary_gate_count
+    replay_gate_executions = 2 * sum(
+        int(row["cone_gate_union_count"]) for row in deployed_rows
+    )
+    replay_ancilla_resets = sum(
+        int(row["extra_qubit_demand"]) for row in deployed_rows
+    )
+    total_counted_operations = (
+        original_gate_executions
+        + replay_gate_executions
+        + 5 * deployed_monitor_events
+        + replay_ancilla_resets
+    )
+    return {
+        "planned_original_gate_executions": original_gate_executions,
+        "planned_replay_gate_executions": replay_gate_executions,
+        "planned_basis_rotation_operations": deployed_monitor_events,
+        "planned_monitor_measurement_operations": 2 * deployed_monitor_events,
+        "planned_monitor_reset_operations": 2 * deployed_monitor_events,
+        "planned_replay_ancilla_reset_operations": replay_ancilla_resets,
+        "planned_total_counted_operations": total_counted_operations,
+        "planned_counted_operation_multiplier": (
+            total_counted_operations / original_unitary_gate_count
+            if original_unitary_gate_count
+            else None
+        ),
+    }
+
+
 def partition_structure(
     structure: Mapping[str, Any], qmax: int
 ) -> dict[str, Any]:
@@ -538,28 +617,7 @@ def partition_structure(
         int(cost_by_gate[node]["monitor_event_count"])
         for node in deployed_nodes
     )
-    replay_gate_executions = sum(
-        int(cost_by_gate[node]["cone_gate_union_count"])
-        for node in deployed_nodes
-    )
     batch_costs = [batch["cost"] for batch in serialized_batches]
-    original_gate_executions = (
-        len(serialized_batches)
-        * int(structure["original_unitary_gate_count_m"])
-    )
-    total_counted_operations = (
-        original_gate_executions
-        + replay_gate_executions
-        + 2 * deployed_monitor_events
-    )
-    original_unitary_gate_count = int(
-        structure["original_unitary_gate_count_m"]
-    )
-    counted_operation_multiplier = (
-        total_counted_operations / original_unitary_gate_count
-        if original_unitary_gate_count
-        else None
-    )
     result = {
         "qmax": qmax,
         "capacity_extra_qubits": qmax - original_qubits,
@@ -594,12 +652,11 @@ def partition_structure(
             if batch_costs
             else None
         ),
-        "planned_original_gate_executions": original_gate_executions,
-        "planned_replay_gate_executions": replay_gate_executions,
-        "planned_monitor_measurement_operations": deployed_monitor_events,
-        "planned_monitor_reset_operations": deployed_monitor_events,
-        "planned_total_counted_operations": total_counted_operations,
-        "planned_counted_operation_multiplier": counted_operation_multiplier,
+        **planned_operation_counts(
+            structure,
+            [cost_by_gate[node] for node in deployed_nodes],
+            len(serialized_batches),
+        ),
         "partition_batches_sha256": scalability.stable_hash(
             serialized_batches
         ),
@@ -618,6 +675,105 @@ def partition_structure(
     ):
         raise SweepError("partition exceeds Qmax")
     return result
+
+
+def ffd_batch_count(demands: Sequence[int], capacity: int) -> int:
+    """Return the number of batches of first-fit decreasing packing.
+
+    Each demand, largest first, goes to the earliest batch with enough free
+    ancillas.
+    """
+    open_batches: list[list[int]] = [[] for _ in range(capacity + 1)]
+    batch_count = 0
+    for demand in sorted(demands, reverse=True):
+        fits = [
+            (open_batches[free][0], free)
+            for free in range(demand, capacity + 1)
+            if open_batches[free]
+        ]
+        if fits:
+            batch, free = min(fits)
+            heapq.heappop(open_batches[free])
+        else:
+            batch, free = batch_count, capacity
+            batch_count += 1
+        heapq.heappush(open_batches[free - demand], batch)
+    return batch_count
+
+
+def ffd_plan(structure: Mapping[str, Any], qmax: int) -> dict[str, Any]:
+    """Count the groups, batches and operations of the FFD plan at ``qmax``."""
+    capacity = qmax - int(structure["original_qubits"])
+    deployed_rows = [
+        row
+        for row in structure["gate_node_costs"]
+        if int(row["extra_qubit_demand"]) <= capacity
+    ]
+    batch_count = ffd_batch_count(
+        [int(row["extra_qubit_demand"]) for row in deployed_rows], capacity
+    )
+    candidate_gate_nodes = int(structure["candidate_gate_node_count"])
+    return {
+        "qmax": qmax,
+        "candidate_gate_node_count": candidate_gate_nodes,
+        "candidate_monitor_event_count": int(
+            structure["candidate_monitor_event_count"]
+        ),
+        "deployed_gate_node_count": len(deployed_rows),
+        "deployed_monitor_event_count": sum(
+            int(row["monitor_event_count"]) for row in deployed_rows
+        ),
+        "fully_deployable": len(deployed_rows) == candidate_gate_nodes,
+        "batch_count": batch_count,
+        **planned_operation_counts(structure, deployed_rows, batch_count),
+    }
+
+
+def batch_count_lower_bound(demands: Sequence[int], capacity: int) -> int:
+    """Return the Martello-Toth L2 lower bound on the number of batches.
+
+    Demands above half the capacity take one batch each. For a threshold
+    ``t``, the demands from ``t`` to half the capacity go into the free
+    ancillas of those batches whose demand is at most ``capacity - t``;
+    the remainder fills further batches. The bound is the maximum over ``t``.
+    """
+    large = [demand for demand in demands if 2 * demand > capacity]
+    bound = 0
+    for threshold in range(capacity // 2 + 1):
+        shared = [demand for demand in large if demand <= capacity - threshold]
+        small = sum(
+            demand
+            for demand in demands
+            if threshold <= demand and 2 * demand <= capacity
+        )
+        remainder = small - (len(shared) * capacity - sum(shared))
+        bound = max(bound, len(large) + max(0, -(-remainder // capacity)))
+    return bound
+
+
+def ffd_ilp_plan(structure: Mapping[str, Any], qmax: int) -> dict[str, Any]:
+    """Count the groups, batches and operations of the plan at ``qmax``.
+
+    The plan is the FFD plan. With more than one batch and at most 120
+    groups, ``partition_structure`` runs the ILP check for one fewer batch.
+    The check is skipped when the FFD batch count equals
+    ``batch_count_lower_bound``.
+    """
+    plan = ffd_plan(structure, qmax)
+    capacity = qmax - int(structure["original_qubits"])
+    demands = [
+        int(row["extra_qubit_demand"])
+        for row in structure["gate_node_costs"]
+        if int(row["extra_qubit_demand"]) <= capacity
+    ]
+    if (
+        1 < plan["batch_count"]
+        and len(demands) <= scalability.REFINEMENT_NODE_LIMIT
+        and batch_count_lower_bound(demands, capacity) < plan["batch_count"]
+    ):
+        checked = partition_structure(structure, qmax)
+        plan = {key: checked[key] for key in plan}
+    return plan
 
 
 def _rebuild_record_circuit(record: Mapping[str, Any]) -> Any:
@@ -885,6 +1041,153 @@ def aggregate_tasks(
     return summary
 
 
+def computed_structures(
+    records: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Compute the group costs of the records without instrumentation data."""
+    entries = {}
+    for record in selector_complete_extensions(records):
+        if record["attempt_id"] not in STAGE_TIMEOUT_ATTEMPT_IDS:
+            continue
+        structure = build_structure_bitset(
+            _rebuild_record_circuit(record), _selection_nodes(record)
+        )
+        entries[record["attempt_id"]] = {
+            "source_record_sha256": record["record_sha256"],
+            "structure_sha256": structure_sha256(structure),
+            "structure": structure,
+        }
+    return {
+        "schema": COSTS_SCHEMA,
+        "source_artifact_sha256": SOURCE_ARTIFACT_SHA256,
+        "records": entries,
+    }
+
+
+def stored_structures(
+    records: Sequence[Mapping[str, Any]], costs: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """Return the group costs of the 144 records.
+
+    A record's costs come from its stored instrumentation or, for the five
+    records without it, from the ``costs`` file.
+    """
+    if (
+        costs.get("schema") != COSTS_SCHEMA
+        or costs.get("source_artifact_sha256") != SOURCE_ARTIFACT_SHA256
+        or set(costs.get("records") or {}) != set(STAGE_TIMEOUT_ATTEMPT_IDS)
+    ):
+        raise SweepError("structural costs file does not match the source")
+    structures = []
+    for record in selector_complete_extensions(records):
+        instrumentation = record.get("instrumentation")
+        if isinstance(instrumentation, Mapping):
+            structures.append(structure_from_instrumentation(instrumentation))
+            continue
+        entry = costs["records"][record["attempt_id"]]
+        if (
+            entry.get("source_record_sha256") != record.get("record_sha256")
+            or structure_sha256(entry["structure"])
+            != entry.get("structure_sha256")
+        ):
+            raise SweepError(
+                f"structural costs checksum mismatch: {record['attempt_id']}"
+            )
+        structures.append(entry["structure"])
+    return structures
+
+
+def _whole(value: float) -> float | int:
+    return int(value) if float(value).is_integer() else value
+
+
+def reported_planning(
+    structures: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Summarize the plans of all records at every Qmax.
+
+    Percentages and mean batch counts have two decimals. Multipliers have one
+    decimal, and the maximum has two.
+    """
+    rows = []
+    for qmax in QMAX_VALUES:
+        plans = [ffd_ilp_plan(structure, qmax) for structure in structures]
+        fully_deployable = sum(plan["fully_deployable"] for plan in plans)
+        batches = _distribution([plan["batch_count"] for plan in plans])
+        multipliers = _distribution(
+            [plan["planned_counted_operation_multiplier"] for plan in plans]
+        )
+        rows.append(
+            {
+                "qmax": qmax,
+                "fully_deployable": fully_deployable,
+                "fully_deployable_percent": round(
+                    100 * fully_deployable / len(plans), 2
+                ),
+                "selected_group_coverage_percent": round(
+                    100
+                    * sum(plan["deployed_gate_node_count"] for plan in plans)
+                    / sum(plan["candidate_gate_node_count"] for plan in plans),
+                    2,
+                ),
+                "selected_location_coverage_percent": round(
+                    100
+                    * sum(
+                        plan["deployed_monitor_event_count"] for plan in plans
+                    )
+                    / sum(
+                        plan["candidate_monitor_event_count"] for plan in plans
+                    ),
+                    2,
+                ),
+                "batch_count": {
+                    "mean": round(batches["mean"], 2),
+                    "median": _whole(batches["median"]),
+                    "percentile_75": _whole(batches["quartile_3"]),
+                    "maximum": _whole(batches["maximum"]),
+                },
+                "operation_multiplier": {
+                    "mean": round(multipliers["mean"], 1),
+                    "median": round(multipliers["median"], 1),
+                    "percentile_75": round(multipliers["quartile_3"], 1),
+                    "maximum": round(multipliers["maximum"], 2),
+                },
+            }
+        )
+    return {
+        "packing_procedure": (
+            "deterministic first-fit decreasing followed, for a plan with "
+            "more than one batch and at most 120 groups, by one feasibility "
+            "ILP for one fewer batch with a 120-second limit"
+        ),
+        "percentile_definition": (
+            "nearest-rank; for 144 circuits, P75 is the 108th sorted value"
+        ),
+        "operation_multiplier": {
+            "formula": "(B*m + 2*G + 5*E + N_reset) / m",
+            "m": (
+                "number of original one- or two-qubit unitary instructions; "
+                "measurements, resets, barriers, delays, snapshots, and save "
+                "directives are excluded"
+            ),
+            "B": "planned batch count",
+            "G": (
+                "sum over the deployed monitor groups of each group's "
+                "union-cone gate count; each group is replayed twice"
+            ),
+            "E": "number of deployed gate-qubit locations",
+            "N_reset": (
+                "sum of the deployed groups' ancilla demands; replay-ancilla "
+                "resets before the second replay"
+            ),
+            "location_cost": (
+                "one basis rotation, two measurements and two resets"
+            ),
+        },
+        REPORT_ROWS_KEY: rows,
+    }
+
+
 def write_summary_csv(summary: Mapping[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fields = (
@@ -1034,6 +1337,32 @@ def command_aggregate(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_costs(args: argparse.Namespace) -> int:
+    records = load_source_records(args.source_artifact)
+    payload = computed_structures(records)
+    atomic_json_gz(args.output, payload)
+    print(f"wrote costs={args.output} sha256={file_sha256(args.output)}")
+    return 0
+
+
+def command_summary(args: argparse.Namespace) -> int:
+    records = load_source_records(args.source_artifact)
+    with gzip.open(args.costs, "rt", encoding="ascii") as handle:
+        costs = json.load(handle)
+    summary = json.loads(args.summary.read_text(encoding="ascii"))
+    summary["schema"] = REPORT_SCHEMA
+    summary["source"]["structural_costs"] = COSTS_FILE_NAME
+    summary["source"]["structural_costs_sha256"] = file_sha256(args.costs)
+    summary["structural_planning"] = reported_planning(
+        stored_structures(records, costs)
+    )
+    atomic_json(args.summary, summary, sort_keys=False)
+    for row in summary["structural_planning"][REPORT_ROWS_KEY]:
+        print(json.dumps(row))
+    print(f"wrote summary={args.summary} sha256={file_sha256(args.summary)}")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
@@ -1056,6 +1385,15 @@ def parser() -> argparse.ArgumentParser:
     aggregate.add_argument("--output", type=Path, required=True)
     aggregate.add_argument("--csv-output", type=Path, required=True)
     aggregate.set_defaults(handler=command_aggregate)
+    costs = commands.add_parser("costs")
+    costs.add_argument("--source-artifact", type=Path, required=True)
+    costs.add_argument("--output", type=Path, required=True)
+    costs.set_defaults(handler=command_costs)
+    summary = commands.add_parser("summary")
+    summary.add_argument("--source-artifact", type=Path, required=True)
+    summary.add_argument("--costs", type=Path, required=True)
+    summary.add_argument("--summary", type=Path, required=True)
+    summary.set_defaults(handler=command_summary)
     return result
 
 
